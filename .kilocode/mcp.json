@@ -1,0 +1,1 @@
+{"mcpServers":{"context7":{"command":"npx","args":["-y","@upstash/context7-mcp","--api-key","ctx7sk-2fe5bead-80e3-4708-8875-03e3187343fe"],"alwaysAllow":["query-docs","resolve-library-id"]},"shadcn":{"command":"npx","args":["shadcn-vue@latest","mcp"],"disabled":true,"alwaysAllow":[]}}}

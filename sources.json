@@ -1,0 +1,30 @@
+[
+  {
+    "sport": "NHL",
+    "category": "Team_Stats_5v5",
+    "url": "https://www.naturalstattrick.com/teamtable.php",
+    "tableSelector": "#teams",
+    "type": "html"
+  },
+  {
+    "sport": "NHL",
+    "category": "Goalie_Analytics",
+    "url": "https://moneypuck.com/goalies.htm",
+    "tableSelector": "#goaliesTable",
+    "type": "html"
+  },
+  {
+    "sport": "NHL",
+    "category": "Lineups_Status",
+    "url": "https://www.dailyfaceoff.com/starting-goalies",
+    "tableSelector": "table",
+    "type": "html"
+  },
+  {
+    "sport": "NHL",
+    "category": "Team_Stats_2026",
+    "url": "https://www.hockey-reference.com/leagues/NHL_2026.html",
+    "tableSelector": "#stats",
+    "type": "html"
+  }
+]
