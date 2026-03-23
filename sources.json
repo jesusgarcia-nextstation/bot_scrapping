@@ -26,5 +26,26 @@
     "url": "https://www.hockey-reference.com/leagues/NHL_2026.html",
     "tableSelector": "#stats",
     "type": "html"
+  },
+  {
+    "sport": "NHL",
+    "category": "nhl-lineups",
+    "url": "https://www.rotowire.com/hockey/nhl-lineups.php",
+    "tableSelector": "#stats",
+    "type": "html"
+  },
+  {
+    "sport": "NHL",
+    "category": "odds-las-vegas",
+    "url": "https://www.vegasinsider.com/nhl/odds/las-vegas/",
+    "tableSelector": "table",
+    "type": "html"
+  },
+  {
+    "sport": "NHL",
+    "category": "public-betting",
+    "url": "https://www.actionnetwork.com/nhl/public-betting",
+    "tableSelector": "table",
+    "type": "html"
   }
 ]

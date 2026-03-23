@@ -89,34 +89,155 @@ function parseCSV(csv) {
  * @returns {Promise<Array|object>} - Datos extraídos
  */
 async function scrapeWithPlaywright(context, source) {
-    const page = await context.newPage();
-    
+    let page;
     try {
+        page = await context.newPage();
+
         // Navigation rápido
         const response = await page.goto(source.url, {
             waitUntil: 'domcontentloaded',
             timeout: 60000
         });
-        
+
         if (response && !response.ok()) {
             throw new Error(`HTTP ${response.status()}`);
         }
-        
-        // Esperar para que cargue JS
-        await new Promise(r => setTimeout(r, 10000));
-        console.log(`[${source.sport}] ${source.category} - Espera completada`);
-        
+
+        // Esperar para que cargue JS - optimizado según tipo de fuente
+        const waitTime = source.category === 'nhl-lineups' ? 12000 :
+                        source.category === 'odds-las-vegas' ? 10000 :
+                        source.category === 'public-betting' ? 8000 : 5000;
+        await new Promise(r => setTimeout(r, waitTime));
+        console.log(`[${source.sport}] ${source.category} - Espera completada (${waitTime}ms)`);
+
         // Buscar tabla
         const tableCount = await page.locator('table').count();
         console.log(`[${source.sport}] ${source.category} - Encontradas ${tableCount} tablas`);
         const results = await page.evaluate((src) => {
+            // Special handling for NHL lineups (div-based structure)
+            if (src.category === 'nhl-lineups') {
+                const lineupBoxes = document.querySelectorAll('.lineup__box');
+                const data = [];
+
+                for (const box of lineupBoxes) {
+                    const teamsText = box.querySelector('.lineup__teams')?.textContent?.trim();
+                    const teamLines = teamsText?.split('\n').map(t => t.trim()).filter(t => t) || [];
+                    const homeTeam = teamLines[0] || '';
+                    const awayTeam = teamLines[teamLines.length - 1] || '';
+
+                    const goalies = Array.from(box.querySelectorAll('.lineup__player-highlight')).map(p => ({
+                        name: p.querySelector('a')?.textContent?.trim(),
+                        team: homeTeam,
+                        position: 'G'
+                    }));
+
+                    const players = Array.from(box.querySelectorAll('.lineup__player')).map(p => ({
+                        name: p.querySelector('a')?.textContent?.trim(),
+                        position: p.querySelector('.lineup__pos')?.textContent?.trim(),
+                        team: awayTeam
+                    }));
+
+                    if (homeTeam && awayTeam) {
+                        data.push({
+                            homeTeam,
+                            awayTeam,
+                            goalies,
+                            players: players.slice(0, 20) // Limit for performance
+                        });
+                    }
+                }
+
+                return {
+                    headers: ['homeTeam', 'awayTeam', 'goalies', 'players'],
+                    data
+                };
+            }
+
+            // Special handling for NHL public betting from Action Network
+            if (src.category === 'public-betting') {
+                const tables = document.querySelectorAll('table');
+
+                if (tables.length === 0) {
+                    return { debug: 'No tables found for public-betting', error: 'No tables found', headers: [], data: [] };
+                }
+
+                const bettingTable = tables[0]; // First table contains public betting data
+                const rows = Array.from(bettingTable.querySelectorAll('tbody tr'));
+
+                const data = [];
+
+                // Process rows to extract public betting data
+                for (let i = 0; i < rows.length; i++) {
+                    const row = rows[i];
+                    const cells = Array.from(row.querySelectorAll('td'));
+
+                    if (cells.length >= 7) {
+                        const scheduled = cells[0]?.textContent?.trim() || '';
+                        const open = cells[1]?.textContent?.trim() || '';
+                        const bestOdds = cells[2]?.textContent?.trim() || '';
+                        const betsPercent = cells[3]?.textContent?.trim() || '';
+                        const moneyPercent = cells[4]?.textContent?.trim() || '';
+                        const diff = cells[5]?.textContent?.trim() || '';
+                        const totalBets = cells[6]?.textContent?.trim() || '';
+
+                        // Extract team information from scheduled text
+                        let homeTeam = '', awayTeam = '', gameTime = '';
+
+                        // Parse scheduled text like "11:00 PM Blue JacketsCBJ31IslandersNYI32"
+                        const timeMatch = scheduled.match(/^(\d{1,2}:\d{2} (?:AM|PM)|END \w+|Final(?: - \w+)?|(?:\w+ \d+:\d+\w+))/);
+                        if (timeMatch) {
+                            gameTime = timeMatch[1];
+                            const teamsPart = scheduled.replace(timeMatch[0], '').trim();
+
+                            // Try to extract team abbreviations (usually 3 letters followed by number)
+                            const teamMatches = teamsPart.match(/([A-Z]{2,3})\d+/g);
+                            if (teamMatches && teamMatches.length >= 2) {
+                                awayTeam = teamMatches[0].replace(/\d+/, '');
+                                homeTeam = teamMatches[1].replace(/\d+/, '');
+                            }
+                        }
+
+                        // Clean up percentages (remove CSS classes and HTML)
+                        const cleanBetsPercent = betsPercent.replace(/Right Arrow/g, '').replace(/\.css-[a-z0-9]+\{[^}]*\}/g, '').replace(/%/g, '').trim();
+                        const cleanMoneyPercent = moneyPercent.replace(/Right Arrow/g, '').replace(/\.css-[a-z0-9]+\{[^}]*\}/g, '').replace(/%/g, '').trim();
+
+                        // Extract actual percentages
+                        const betsMatch = cleanBetsPercent.match(/(\d+).*?(\d+)/);
+                        const moneyMatch = cleanMoneyPercent.match(/(\d+).*?(\d+)/);
+
+                        const dataEntry = {
+                            'Game Time': gameTime,
+                            'Away Team': awayTeam,
+                            'Home Team': homeTeam,
+                            'Open Line': open,
+                            'Best Odds': bestOdds,
+                            'Bets % Away': betsMatch ? betsMatch[1] : '',
+                            'Bets % Home': betsMatch ? betsMatch[2] : '',
+                            'Money % Away': moneyMatch ? moneyMatch[1] : '',
+                            'Money % Home': moneyMatch ? moneyMatch[2] : '',
+                            'Difference': diff,
+                            'Total Bets': totalBets.replace(/,/g, '')
+                        };
+
+                        // Only include if we have meaningful data
+                        if (awayTeam && homeTeam) {
+                            data.push(dataEntry);
+                        }
+                    }
+                }
+
+                return {
+                    headers: ['Game Time', 'Away Team', 'Home Team', 'Open Line', 'Best Odds', 'Bets % Away', 'Bets % Home', 'Money % Away', 'Money % Home', 'Difference', 'Total Bets'],
+                    data: data.slice(0, 50) // Limit to reasonable number
+                };
+            }
+
+            // Default table scraper
             const selector = src.tableSelector || 'table';
-            console.log(`Buscando tabla con selector: ${selector}`);
             let table = document.querySelector(selector);
-            
+
             // Buscar la tabla principal
             if (!table) {
-                console.log('Tabla no encontrada con selector, buscando la más grande');
                 const tables = document.querySelectorAll('table');
                 let maxRows = 0;
                 for (const t of tables) {
@@ -127,7 +248,6 @@ async function scrapeWithPlaywright(context, source) {
                     }
                 }
                 if (!table) {
-                    console.log('Ninguna tabla encontrada');
                     return { error: 'No table found', headers: [], data: [] };
                 }
             }
@@ -171,22 +291,28 @@ async function scrapeWithPlaywright(context, source) {
 
             return {
                 headers,
-                data: data.slice(0, 100) // Limitar
+                data: data.slice(0, 100), // Limitar
+                debug: `Used general table scraper for ${src.category}`
             };
         }, source);
 
-        console.log(`[${source.sport}] ${source.category}: ${results.headers.length} headers, ${results.data?.length || 0} filas extraídas`);
-        console.log('Headers:', results.headers);
-        console.log('Data sample:', results.data?.slice(0, 3));
+        if (results.debug) {
+            console.log(`[${source.sport}] ${source.category} DEBUG: ${results.debug}`);
+        } else {
+            console.log(`[${source.sport}] ${source.category} DEBUG: No debug info returned`);
+        }
 
-        // Esperar para que se vea el resultado
-        await page.waitForTimeout(5000);
+        console.log(`[${source.sport}] ${source.category}: ${results.data?.length || 0} filas extraídas`);
+
+        // Close page immediately after extraction
         await page.close();
-        await context.close();
         return results.data || [];
         
     } catch (error) {
-        await page.close();
+        console.error(`[${source.sport}] ${source.category} - Error: ${error.message}`);
+        if (page) {
+            await page.close();
+        }
         throw error;
     }
 }
@@ -359,35 +485,54 @@ async function fetchCsv(source) {
  * @returns {Promise<Array|object>} - Datos extraídos
  */
 async function scrapeSource(browser, source) {
-    const maxRetries = 3;
+    const maxRetries = 2;
     let lastError = null;
-    
+
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
+        let context = null;
         try {
             switch (source.type) {
                 case 'api':
-                    // Pasar browser para fallback
                     return await fetchApi(source, browser);
-                    
+
                 case 'csv_url':
                     return await fetchCsv(source);
-                    
+
                 case 'html':
-                    const context = await browser.newContext({
+                    context = await browser.newContext({
                         userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
                     });
-                    return await scrapeWithPlaywright(context, source);
-                    
+
+                    // Special handling for Lineups_Status - need longer wait
+                    if (source.category === 'Lineups_Status') {
+                        // Override wait time for this specific source
+                        source.waitTime = 15000;
+                    }
+
+                    const result = await scrapeWithPlaywright(context, source);
+                    await context.close();
+                    return result;
+
                 default:
                     throw new Error(`Unknown type: ${source.type}`);
             }
         } catch (error) {
             lastError = error;
             console.log(`[${source.sport}] ${source.category} - Intento ${attempt} falló: ${error.message}`);
-            await new Promise(r => setTimeout(r, 2000 * attempt));
+
+            // Close context if it was created
+            if (context) {
+                try {
+                    await context.close();
+                } catch (e) {
+                    // Ignore close errors
+                }
+            }
+
+            await new Promise(r => setTimeout(r, 1000 * attempt));
         }
     }
-    
+
     return { error: `Failed after ${maxRetries} attempts: ${lastError?.message}` };
 }
 
@@ -396,30 +541,17 @@ async function scrapeSource(browser, source) {
  */
 async function main() {
     const spinner = ora('🛠️ Cargando fuentes desde sources.json...').start();
-    
+
     try {
         // Cargar configuración
         const sourcesRaw = await fs.readFile('./sources.json', 'utf-8');
         const sportsSources = JSON.parse(sourcesRaw);
-        
+
         // Inicializar browser con stealth
         chromium.use(StealthPlugin());
-        
-        const browser = await chromium.launch({
-            headless: false,
-            executablePath: '/usr/bin/brave',
-            slowMo: 1000,
-            args: [
-                '--disable-dev-shm-usage',
-                '--no-sandbox',
-                '--disable-setuid-sandbox'
-            ]
-        });
 
-        spinner.succeed('✅ Browser iniciado');
-        
-        const finalData = { 
-            timestamp: new Date().toISOString(), 
+        const finalData = {
+            timestamp: new Date().toISOString(),
             sports: {},
             errors: [],
             summary: {
@@ -432,10 +564,22 @@ async function main() {
         // Procesar cada fuente
         for (const source of sportsSources) {
             spinner.start(`📡 ${source.sport} - ${source.category}...`);
-            
+
+            let browser = null;
             try {
+                // Launch browser for each source for stability
+                browser = await chromium.launch({
+                    headless: false,
+                    executablePath: '/usr/bin/brave',
+                    slowMo: 500,
+                    args: [
+                        '--disable-dev-shm-usage',
+                        '--no-sandbox'
+                    ]
+                });
+
                 const result = await scrapeSource(browser, source);
-                
+
                 if (result && result.error) {
                     finalData.errors.push({
                         source: `${source.sport}_${source.category}`,
@@ -454,6 +598,15 @@ async function main() {
                     finalData.summary.failed++;
                     spinner.warn(`⚠️ ${source.sport} - ${source.category}: Sin datos`);
                 }
+
+                // Close browser after each source
+                if (browser) {
+                    try {
+                        await browser.close();
+                    } catch (e) {
+                        // Ignore close errors
+                    }
+                }
             } catch (error) {
                 finalData.errors.push({
                     source: `${source.sport}_${source.category}`,
@@ -461,13 +614,24 @@ async function main() {
                 });
                 finalData.summary.failed++;
                 spinner.fail(`❌ ${source.sport} - ${source.category}: ${error.message}`);
+
+                // Close browser on error too
+                if (browser) {
+                    try {
+                        await browser.close();
+                    } catch (e) {
+                        // Ignore close errors
+                    }
+                }
             }
+
+            // Delay between sources
+            await new Promise(r => setTimeout(r, 3000));
         }
 
         // Guardar resultados
         await fs.writeFile('stats_hoy.json', JSON.stringify(finalData, null, 2));
-        await browser.close();
-        
+
         // Resumen final
         spinner.succeed(`
 🎉 Extracción completada
@@ -475,7 +639,7 @@ async function main() {
    ❌ Fallidos: ${finalData.summary.failed}
    📁 Guardado en: stats_hoy.json
         `);
-        
+
     } catch (err) {
         spinner.fail(`❌ Error crítico: ${err.message}`);
         console.error(err);
