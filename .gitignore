@@ -39,6 +39,7 @@ build/Release
 
 # Dependency directories
 node_modules/
+.kilocode/
 jspm_packages/
 
 # Snowpack dependency directory (https://snowpack.dev/)
@@ -139,6 +140,7 @@ vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 
 # Project specific
+stats_*.json
 stats_hoy.json
 *.log
 
@@ -146,3 +148,4 @@ stats_hoy.json
 test-results/
 playwright-report/
 playwright/.cache/
+.kilocode/mcp.json

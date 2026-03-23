@@ -36,13 +36,6 @@
   },
   {
     "sport": "NHL",
-    "category": "odds-las-vegas",
-    "url": "https://www.vegasinsider.com/nhl/odds/las-vegas/",
-    "tableSelector": "table",
-    "type": "html"
-  },
-  {
-    "sport": "NHL",
     "category": "public-betting",
     "url": "https://www.actionnetwork.com/nhl/public-betting",
     "tableSelector": "table",
