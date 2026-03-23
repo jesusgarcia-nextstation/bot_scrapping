@@ -30,6 +30,11 @@ export function httpGet(url, options = {}, redirectCount = 0) {
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         Accept: 'application/json, text/csv, */*',
         'Accept-Language': 'en-US,en;q=0.9',
+        'Accept-Encoding': 'gzip, deflate, br',
+        Connection: 'keep-alive',
+        'Sec-Fetch-Dest': 'empty',
+        'Sec-Fetch-Mode': 'cors',
+        'Sec-Fetch-Site': 'same-origin',
         ...options.headers,
       },
       timeout: 20000,
@@ -102,21 +107,10 @@ export function parseCSV(csv) {
 }
 
 /**
- * Realiza scraping de una página web usando Playwright.
- * @param {object} context - El contexto del navegador.
- * @param {object} source - La configuración de la fuente a scrapear.
- * @param {string} source.url - La URL de la página.
- * @param {string} source.category - La categoría de la fuente.
- * @param {string} source.sport - El deporte asociado.
- * @param {string} [source.tableSelector] - Selector CSS para la tabla.
- * @returns {Promise<Array>} Los datos extraídos de la página.
- * @throws {Error} Si falla la navegación o extracción.
+ * Realiza scraping de una página web usando Playwright con página existente.
  */
-async function scrapeWithPlaywright(context, source) {
-  let page;
+async function scrapeWithPlaywrightWithPage(page, source) {
   try {
-    page = await context.newPage();
-
     const response = await page.goto(source.url, {
       waitUntil: 'domcontentloaded',
       timeout: 60000,
@@ -129,11 +123,13 @@ async function scrapeWithPlaywright(context, source) {
     const waitTime =
       source.category === 'nhl-lineups'
         ? 12000
-        : source.category === 'odds-las-vegas'
-          ? 10000
-          : source.category === 'public-betting'
-            ? 8000
-            : 5000;
+        : source.category === 'Lineups_Status'
+          ? 20000
+          : source.category === 'odds-las-vegas'
+            ? 10000
+            : source.category === 'public-betting'
+              ? 15000
+              : 5000;
     await new Promise((r) => setTimeout(r, waitTime));
     console.log(
       `[${source.sport}] ${source.category} - Espera completada (${waitTime}ms)`
@@ -149,56 +145,284 @@ async function scrapeWithPlaywright(context, source) {
         const data = [];
 
         for (const box of lineupBoxes) {
-          const teamsText = box
-            .querySelector('.lineup__teams')
-            ?.textContent?.trim();
-          const teamLines =
-            teamsText
-              ?.split('\n')
-              .map((t) => t.trim())
-              .filter((t) => t) || [];
-          const homeTeam = teamLines[0] || '';
-          const awayTeam = teamLines[teamLines.length - 1] || '';
+          // Extraer equipos
+          const awayAbbr =
+            box
+              .querySelector('.lineup__team.is-visit .lineup__abbr')
+              ?.textContent?.trim() || '';
+          const homeAbbr =
+            box
+              .querySelector('.lineup__team.is-home .lineup__abbr')
+              ?.textContent?.trim() || '';
+          const awayName =
+            box
+              .querySelector('.lineup__mteam.is-visit')
+              ?.textContent?.replace(/\(.*\)/, '')
+              .trim() || awayAbbr;
+          const homeName =
+            box
+              .querySelector('.lineup__mteam.is-home')
+              ?.textContent?.replace(/\(.*\)/, '')
+              .trim() || homeAbbr;
 
-          const goalies = Array.from(
-            box.querySelectorAll('.lineup__player-highlight')
-          ).map((p) => ({
-            name: p.querySelector('a')?.textContent?.trim(),
-            team: homeTeam,
-            position: 'G',
-          }));
+          // Extraer record
+          const awayWL =
+            box
+              .querySelector('.lineup__mteam.is-visit .lineup__wl')
+              ?.textContent?.trim() || '';
+          const homeWL =
+            box
+              .querySelector('.lineup__mteam.is-home .lineup__wl')
+              ?.textContent?.trim() || '';
 
-          const players = Array.from(
-            box.querySelectorAll('.lineup__player')
-          ).map((p) => ({
-            name: p.querySelector('a')?.textContent?.trim(),
-            position: p.querySelector('.lineup__pos')?.textContent?.trim(),
-            team: awayTeam,
-          }));
+          // Extraer linea y total
+          const lineOdds =
+            box.querySelector('.lineup__odds-item')?.textContent?.trim() || '';
+          const overUnder =
+            box
+              .querySelector('.lineup__odds-item:nth-child(2)')
+              ?.textContent?.trim() || '';
 
-          if (homeTeam && awayTeam) {
+          // Extraer goalies de cada equipo
+          const extractGoalie = (listClass) => {
+            const list = box.querySelector(`.lineup__list.${listClass}`);
+            const highlight = list?.querySelector('.lineup__player-highlight');
+            const name =
+              highlight
+                ?.querySelector('.lineup__player-highlight-name a')
+                ?.textContent?.trim() || '';
+            const status = highlight?.textContent?.includes('Confirmed')
+              ? 'Confirmed'
+              : '';
+            return { name, status };
+          };
+
+          const awayGoalie = extractGoalie('is-visit');
+          const homeGoalie = extractGoalie('is-home');
+
+          // Extraer jugadores por posicion
+          const extractPlayers = (listClass) => {
+            const list = box.querySelector(`.lineup__list.${listClass}`);
+            const players = [];
+            let currentSection = ' starters';
+
+            list
+              ?.querySelectorAll('.lineup__player, .lineup__title')
+              .forEach((el) => {
+                if (el.classList.contains('lineup__title')) {
+                  currentSection = el.textContent?.trim() || '';
+                } else if (el.classList.contains('lineup__player')) {
+                  const name = el.querySelector('a')?.textContent?.trim() || '';
+                  const position =
+                    el.querySelector('.lineup__pos')?.textContent?.trim() || '';
+                  const injury =
+                    el.querySelector('.lineup__inj')?.textContent?.trim() || '';
+                  if (name) {
+                    if (currentSection === 'INJURIES') {
+                      players.push({ name, position, status: injury });
+                    } else {
+                      players.push({ name, position, section: currentSection });
+                    }
+                  }
+                }
+              });
+            return players;
+          };
+
+          const awayPlayers = extractPlayers('is-visit');
+          const homePlayers = extractPlayers('is-home');
+
+          if (awayAbbr || homeAbbr) {
             data.push({
-              homeTeam,
-              awayTeam,
-              goalies,
-              players: players.slice(0, 20), // Limit for performance
+              matchTitle: `${awayName} at ${homeName}`,
+              awayTeam: awayAbbr,
+              homeTeam: homeAbbr,
+              awayRecord: awayWL,
+              homeRecord: homeWL,
+              lineOdds,
+              overUnder,
+              awayGoalie,
+              homeGoalie,
+              awayPlayers,
+              homePlayers,
             });
           }
         }
 
         return {
-          headers: ['homeTeam', 'awayTeam', 'goalies', 'players'],
+          headers: [
+            'matchTitle',
+            'awayTeam',
+            'homeTeam',
+            'awayGoalie',
+            'homeGoalie',
+            'awayPlayers',
+            'homePlayers',
+          ],
           data,
         };
       }
 
+      // NHL Lineups Status - nueva estructura dailyfaceoff.com
+      if (src.category === 'Lineups_Status') {
+        // Buscar todos los articles que contengan un titulo con clase bg-primary
+        const allArticles = document.querySelectorAll('article');
+        console.log(`[Lineups_Status] Total articles: ${allArticles.length}`);
+
+        // Filtrar articles que tienen titulo de partido
+        const articles = [];
+        for (const article of allArticles) {
+          const titleSpan = article.querySelector('.bg-primary span.text-3xl');
+          if (titleSpan && titleSpan.textContent?.trim()) {
+            articles.push(article);
+          }
+        }
+
+        console.log(
+          `[Lineups_Status] Articles con partido: ${articles.length}`
+        );
+
+        const data = [];
+        const seenMatches = new Set();
+
+        for (const article of articles) {
+          // Extraer titulo del partido (ej: "Winnipeg Jets at New York Rangers")
+          const titleSpan = article.querySelector('.bg-primary span.text-3xl');
+          const matchTitle = titleSpan?.textContent?.trim() || '';
+
+          // Deduplicar por matchTitle
+          if (seenMatches.has(matchTitle)) {
+            continue;
+          }
+          if (matchTitle) {
+            seenMatches.add(matchTitle);
+          }
+
+          // Separar equipos (formato: "Equipo Visitante at Equipo Local")
+          const atIndex = matchTitle.indexOf(' at ');
+          let awayTeam = '',
+            homeTeam = '';
+          if (atIndex !== -1) {
+            awayTeam = matchTitle.substring(0, atIndex).trim();
+            homeTeam = matchTitle.substring(atIndex + 4).trim();
+          }
+
+          // Extraer fecha del partido
+          const dateSpan = article.querySelector('.bg-primary span.text-base');
+          const gameDate = dateSpan?.textContent?.trim() || '';
+
+          // Encontrar los dos equipos en el partido
+          // Usamos querySelectorAll con funcion para evitar problema con w-1/2
+          const allDivs = article.querySelectorAll('[class*="w-1/2"]');
+          const teamStats = [];
+
+          for (const teamDiv of allDivs) {
+            // Nombre del goalie - buscar por clase que contenga text-lg o text-2xl
+            const nameSpans = teamDiv.querySelectorAll('[class*="text-lg"]');
+            let goalieName = '';
+            for (const span of nameSpans) {
+              const text = span.textContent?.trim() || '';
+              // El nombre tiene letras y espacios, no es estado ni fecha
+              if (
+                text &&
+                !text.includes('Confirmed') &&
+                !text.includes('@') &&
+                text.length > 2
+              ) {
+                goalieName = text;
+                break;
+              }
+            }
+
+            // Estado (Confirmed, etc) - buscar en clase text-green-700
+            const statusDiv = teamDiv.querySelector('.text-green-700');
+            const confirmedSpan = statusDiv?.querySelector(
+              'span.text-center:not(.text-sm)'
+            );
+            const status = confirmedSpan?.textContent?.trim() || '';
+
+            // Fecha de confirmacion
+            const confirmDateSpan = statusDiv?.querySelector('.text-sm');
+            const confirmDate = confirmDateSpan?.textContent?.trim() || '';
+
+            // Ranking (numero en el circulo)
+            const rankingSpan = teamDiv.querySelector('.size-10 span.text-lg');
+            const ranking = rankingSpan?.textContent?.trim() || '';
+
+            // Estadisticas del goleador (estan en tabla dentro de div hidden)
+            const statsTable = teamDiv.querySelector('table');
+            let stats = {};
+            if (statsTable) {
+              const rows = statsTable.querySelectorAll('tr');
+              for (const row of rows) {
+                const cells = row.querySelectorAll('td');
+                if (cells.length >= 2) {
+                  const key =
+                    cells[0].textContent?.trim()?.replace(':', '') || '';
+                  const value = cells[1].textContent?.trim() || '';
+                  if (key && value) {
+                    stats[key] = value;
+                  }
+                }
+              }
+            }
+
+            // Mensaje de confirmacion (ej: "Comrie will start vs. NYR on Sunday.")
+            const msgDiv = teamDiv.querySelector('.mt-4 .font-bold');
+            const confirmMessage = msgDiv?.textContent?.trim() || '';
+
+            // Fuente de la informacion
+            const sourceLink = teamDiv.querySelector('.mt-4 a');
+            const sourceText = sourceLink?.textContent?.trim() || '';
+            const sourceUrl = sourceLink?.href || '';
+
+            if (goalieName) {
+              teamStats.push({
+                goalieName,
+                status,
+                confirmDate,
+                ranking,
+                ...stats,
+                confirmMessage,
+                source: sourceText,
+                sourceUrl,
+              });
+            }
+          }
+
+          if (awayTeam || homeTeam) {
+            console.log(
+              `[Lineups_Status] Partido encontrado: ${awayTeam} at ${homeTeam}, goalies encontrados: ${teamStats.length}`
+            );
+            data.push({
+              matchTitle,
+              gameDate,
+              awayTeam,
+              homeTeam,
+              awayGoalie: teamStats[0] || null,
+              homeGoalie: teamStats[1] || null,
+            });
+          }
+        }
+
+        return {
+          headers: [
+            'matchTitle',
+            'gameDate',
+            'awayTeam',
+            'homeTeam',
+            'awayGoalie',
+            'homeGoalie',
+          ],
+          data,
+          debug: `Articulos: ${articles.length}, Partidos encontrados: ${data.length}`,
+        };
+      }
+
       if (src.category === 'public-betting') {
+        console.log('[public-betting] Iniciando extraccion...');
         const tables = document.querySelectorAll('table');
         console.log(`[public-betting] Found ${tables.length} tables`);
-        for (let t = 0; t < tables.length; t++) {
-          const rowCount = tables[t].querySelectorAll('tbody tr').length;
-          console.log(`[public-betting] Table ${t}: ${rowCount} rows`);
-        }
 
         if (tables.length === 0) {
           return {
@@ -210,89 +434,96 @@ async function scrapeWithPlaywright(context, source) {
         }
 
         const bettingTable = tables[0];
-        const rows = Array.from(bettingTable.querySelectorAll('tbody tr'));
-        console.log(`[public-betting] Using table 0 with ${rows.length} rows`);
+        const rows = Array.from(bettingTable.querySelectorAll('tbody tr, tr'));
+        console.log(`[public-betting] Processing ${rows.length} rows`);
 
         const data = [];
 
         for (let i = 0; i < rows.length; i++) {
           const row = rows[i];
-          const cells = Array.from(row.querySelectorAll('td'));
-          console.log(`[public-betting] Row ${i}: ${cells.length} cells`);
+          const cells = Array.from(row.querySelectorAll('td, th'));
 
-          if (cells.length >= 7) {
-            const scheduled = cells[0]?.textContent?.trim() || '';
-            console.log(`[public-betting] Row ${i} scheduled: "${scheduled}"`);
-            const open = cells[1]?.textContent?.trim() || '';
-            const bestOdds = cells[2]?.textContent?.trim() || '';
-            const betsPercent = cells[3]?.textContent?.trim() || '';
-            const moneyPercent = cells[4]?.textContent?.trim() || '';
-            const diff = cells[5]?.textContent?.trim() || '';
-            const totalBets = cells[6]?.textContent?.trim() || '';
+          if (cells.length < 2) continue;
 
-            let homeTeam = '',
-              awayTeam = '',
-              gameTime = '';
-            const timeMatch = scheduled.match(
-              /^(\d{1,2}:\d{2} (?:AM|PM)|END \w+|Final(?: - \w+)?|(?:\w+ \d+:\d+\w+))/
+          const scheduled = cells[0]?.textContent?.trim() || '';
+          const open = cells[1]?.textContent?.trim() || '';
+          const bestOdds = cells[2]?.textContent?.trim() || '';
+          const betsPercent = cells[3]?.textContent?.trim() || '';
+          const moneyPercent = cells[4]?.textContent?.trim() || '';
+          const diff = cells[5]?.textContent?.trim() || '';
+          const totalBets = cells[6]?.textContent?.trim() || '';
+
+          // La primera celda contiene: "7:30 PM SenatorsOTT41RangersNYR42"
+          // Extraer tiempo, equipos y scores
+          const timeMatch = scheduled.match(/^(\d{1,2}:\d{2}\s*(?:AM|PM)?)/i);
+          const gameTime = timeMatch ? timeMatch[1].trim() : '';
+
+          // Buscar equipos (formato: "SenatorsOTT" y "RangersNYR")
+          const teamMatches = scheduled.match(/([A-Z][a-z]+)([A-Z]{2,3})/g);
+          let awayTeam = '',
+            homeTeam = '',
+            awayScore = '',
+            homeScore = '';
+
+          if (teamMatches && teamMatches.length >= 2) {
+            const awayMatch = teamMatches[0].match(
+              /([A-Z][a-z]+)([A-Z]{2,3})(\d+)?/
             );
-            if (timeMatch) {
-              gameTime = timeMatch[1];
-              const teamsPart = scheduled.replace(timeMatch[0], '').trim();
-              console.log(
-                `[public-betting] Row ${i} teamsPart: "${teamsPart}"`
-              );
-
-              const teamMatches = teamsPart.match(/([A-Z]{2,3})\d+/g);
-              if (teamMatches && teamMatches.length >= 2) {
-                awayTeam = teamMatches[0].replace(/\d+/, '');
-                homeTeam = teamMatches[1].replace(/\d+/, '');
-                console.log(
-                  `[public-betting] Row ${i} parsed: away=${awayTeam}, home=${homeTeam}`
-                );
-              } else {
-                console.log(
-                  `[public-betting] Row ${i} no team matches: ${teamMatches}`
-                );
-              }
-            } else {
-              console.log(`[public-betting] Row ${i} no time match`);
+            if (awayMatch) {
+              awayTeam = awayMatch[2] || '';
+              awayScore = awayMatch[3] || '';
             }
-
-            const cleanBetsPercent = betsPercent
-              .replace(/Right Arrow/g, '')
-              .replace(/\.css-[a-z0-9]+\{[^}]*\}/g, '')
-              .replace(/%/g, '')
-              .trim();
-            const cleanMoneyPercent = moneyPercent
-              .replace(/Right Arrow/g, '')
-              .replace(/\.css-[a-z0-9]+\{[^}]*\}/g, '')
-              .replace(/%/g, '')
-              .trim();
-
-            const betsMatch = cleanBetsPercent.match(/(\d+).*?(\d+)/);
-            const moneyMatch = cleanMoneyPercent.match(/(\d+).*?(\d+)/);
-
-            const dataEntry = {
-              'Game Time': gameTime,
-              'Away Team': awayTeam,
-              'Home Team': homeTeam,
-              'Open Line': open,
-              'Best Odds': bestOdds,
-              'Bets % Away': betsMatch ? betsMatch[1] : '',
-              'Bets % Home': betsMatch ? betsMatch[2] : '',
-              'Money % Away': moneyMatch ? moneyMatch[1] : '',
-              'Money % Home': moneyMatch ? moneyMatch[2] : '',
-              Difference: diff,
-              'Total Bets': totalBets.replace(/,/g, ''),
-            };
-
-            if (awayTeam && homeTeam) {
-              data.push(dataEntry);
-              console.log(
-                `[public-betting] Added data for ${awayTeam} vs ${homeTeam}`
-              );
+            const homeMatch = teamMatches[1].match(
+              /([A-Z][a-z]+)([A-Z]{2,3})(\d+)?/
+            );
+            if (homeMatch) {
+              homeTeam = homeMatch[2] || '';
+              homeScore = homeMatch[3] || '';
             }
+          }
+
+          console.log(
+            `[public-betting] Row ${i}: time="${gameTime}" away=${awayTeam} home=${homeTeam}`
+          );
+
+          // Limpiar porcentajes
+          const cleanBets = betsPercent
+            .replace(/Right Arrow/gi, '')
+            .replace(/css-.*?\{[^}]*\}/g, '')
+            .replace(/<[^>]*>/g, '')
+            .trim();
+          const betsPercents = cleanBets.match(/(\d+)%/g);
+          const betsAway = betsPercents?.[0]?.replace('%', '') || '';
+          const betsHome = betsPercents?.[1]?.replace('%', '') || '';
+
+          const cleanMoney = moneyPercent
+            .replace(/Right Arrow/gi, '')
+            .replace(/css-.*?\{[^}]*\}/g, '')
+            .replace(/<[^>]*>/g, '')
+            .trim();
+          const moneyPercents = cleanMoney.match(/(\d+)%/g);
+          const moneyAway = moneyPercents?.[0]?.replace('%', '') || '';
+          const moneyHome = moneyPercents?.[1]?.replace('%', '') || '';
+
+          const dataEntry = {
+            'Game Time': gameTime,
+            'Away Team': awayTeam,
+            'Home Team': homeTeam,
+            'Away Score': awayScore,
+            'Home Score': homeScore,
+            'Open Line': open,
+            'Best Odds': bestOdds,
+            'Bets % Away': betsAway,
+            'Bets % Home': betsHome,
+            'Money % Away': moneyAway,
+            'Money % Home': moneyHome,
+            Difference: diff,
+            'Total Bets': totalBets.replace(/,/g, ''),
+          };
+
+          if (awayTeam && homeTeam) {
+            data.push(dataEntry);
+            console.log(`[public-betting] Added: ${awayTeam} vs ${homeTeam}`);
           }
         }
 
@@ -301,6 +532,8 @@ async function scrapeWithPlaywright(context, source) {
             'Game Time',
             'Away Team',
             'Home Team',
+            'Away Score',
+            'Home Score',
             'Open Line',
             'Best Odds',
             'Bets % Away',
@@ -310,7 +543,8 @@ async function scrapeWithPlaywright(context, source) {
             'Difference',
             'Total Bets',
           ],
-          data: data.slice(0, 50), // Limit to reasonable number
+          data: data.slice(0, 50),
+          debug: `Extraccion completada: ${data.length} partidos`,
         };
       }
 
@@ -366,10 +600,32 @@ async function scrapeWithPlaywright(context, source) {
         const cells = Array.from(row.querySelectorAll('td, th'));
         if (cells.length === 0) continue;
         const entry = {};
+        let hasData = false;
+        let nameValue = '';
         headers.forEach((header, i) => {
-          entry[header] = cleanText(cells[i]?.innerText || '');
+          const cellValue = cleanText(cells[i]?.innerText || '');
+          entry[header] = cellValue;
+          // Guardar el valor del nombre para validar
+          if (header.toLowerCase() === 'name') {
+            nameValue = cellValue;
+          }
+          // Verificar si hay datos útiles
+          if (cellValue && cellValue.length > 0) {
+            hasData = true;
+          }
         });
-        if (Object.values(entry).some((v) => v.length > 0)) {
+
+        // Filtrar filas vacías o sin nombre válido
+        // 1. Verificar que tenga algún dato
+        // 2. Verificar que el nombre no sea vacío ni solo un número
+        // 3. Verificar que no sea fila de encabezado
+        const isOnlyNumber = /^\d+$/.test(nameValue);
+        const isHeaderRow =
+          nameValue.toLowerCase().includes('player') ||
+          nameValue.toLowerCase().includes('name') ||
+          nameValue.toLowerCase().includes('goalie');
+
+        if (hasData && !isOnlyNumber && !isHeaderRow) {
           data.push(entry);
         }
       }
@@ -395,15 +651,13 @@ async function scrapeWithPlaywright(context, source) {
       `[${source.sport}] ${source.category}: ${results.data?.length || 0} filas extraídas`
     );
 
-    await page.close();
+    // NO cerramos la página - se devuelve al pool
     return results.data || [];
   } catch (error) {
     console.error(
       `[${source.sport}] ${source.category} - Error: ${error.message}`
     );
-    if (page) {
-      await page.close();
-    }
+    // La página se cierra en caso de error para no dejar páginas en estado inconsistente
     throw error;
   }
 }
@@ -431,6 +685,43 @@ async function fetchApi(source, browser = null) {
       for (const p of paths) {
         result = result?.[p];
       }
+    }
+
+    // Transformar datos de dailyfaceoff starting-goalies
+    if (source.category === 'Lineups_Status' && Array.isArray(result)) {
+      const transformed = result.map((game) => ({
+        matchTitle: `${game.awayTeamName} at ${game.homeTeamName}`,
+        gameDate: `${game.date} | ${game.time} GMT-4`,
+        awayTeam: game.awayTeamName,
+        homeTeam: game.homeTeamName,
+        awayGoalie: {
+          goalieName: game.awayGoalieName,
+          status: game.awayNewsStrengthName || '',
+          confirmDate: game.awayNewsCreatedAt || '',
+          ranking: game.awayGoalieRating || game.awayGoaliePositionRank || '',
+          'W-L-OTL': `${game.awayGoalieWins}-${game.awayGoalieLosses}-${game.awayGoalieOvertimeLosses}`,
+          GAA: game.awayGoalieGoalsAgainstAvg,
+          'SV%': game.awayGoalieSavePercentage,
+          SO: game.awayGoalieShutouts,
+          confirmMessage: game.awayNewsDetails || '',
+          source: game.awayNewsSourceName || '',
+          sourceUrl: game.awayNewsSourceUrl || '',
+        },
+        homeGoalie: {
+          goalieName: game.homeGoalieName,
+          status: game.homeNewsStrengthName || '',
+          confirmDate: game.homeNewsCreatedAt || '',
+          ranking: game.homeGoalieRating || game.homeGoaliePositionRank || '',
+          'W-L-OTL': `${game.homeGoalieWins}-${game.homeGoalieLosses}-${game.homeGoalieOvertimeLosses}`,
+          GAA: game.homeGoalieGoalsAgainstAvg,
+          'SV%': game.homeGoalieSavePercentage,
+          SO: game.homeGoalieShutouts,
+          confirmMessage: game.homeNewsDetails || '',
+          source: game.homeNewsSourceName || '',
+          sourceUrl: game.homeNewsSourceUrl || '',
+        },
+      }));
+      return transformed;
     }
 
     if (source.extractGoalies && Array.isArray(result)) {
@@ -545,6 +836,43 @@ async function fetchApiWithPlaywright(browser, source) {
         }
       }
 
+      // Transformar datos de dailyfaceoff starting-goalies
+      if (source.category === 'Lineups_Status' && Array.isArray(data)) {
+        const transformed = data.map((game) => ({
+          matchTitle: `${game.awayTeamName} at ${game.homeTeamName}`,
+          gameDate: `${game.date} | ${game.time} GMT-4`,
+          awayTeam: game.awayTeamName,
+          homeTeam: game.homeTeamName,
+          awayGoalie: {
+            goalieName: game.awayGoalieName,
+            status: game.awayNewsStrengthName || '',
+            confirmDate: game.awayNewsCreatedAt || '',
+            ranking: game.awayGoalieRating || game.awayGoaliePositionRank || '',
+            'W-L-OTL': `${game.awayGoalieWins}-${game.awayGoalieLosses}-${game.awayGoalieOvertimeLosses}`,
+            GAA: game.awayGoalieGoalsAgainstAvg,
+            'SV%': game.awayGoalieSavePercentage,
+            SO: game.awayGoalieShutouts,
+            confirmMessage: game.awayNewsDetails || '',
+            source: game.awayNewsSourceName || '',
+            sourceUrl: game.awayNewsSourceUrl || '',
+          },
+          homeGoalie: {
+            goalieName: game.homeGoalieName,
+            status: game.homeNewsStrengthName || '',
+            confirmDate: game.homeNewsCreatedAt || '',
+            ranking: game.homeGoalieRating || game.homeGoaliePositionRank || '',
+            'W-L-OTL': `${game.homeGoalieWins}-${game.homeGoalieLosses}-${game.homeGoalieOvertimeLosses}`,
+            GAA: game.homeGoalieGoalsAgainstAvg,
+            'SV%': game.homeGoalieSavePercentage,
+            SO: game.homeGoalieShutouts,
+            confirmMessage: game.homeNewsDetails || '',
+            source: game.homeNewsSourceName || '',
+            sourceUrl: game.homeNewsSourceUrl || '',
+          },
+        }));
+        return transformed;
+      }
+
       if (Array.isArray(data) && data.length > 0) {
         return data;
       }
@@ -593,18 +921,13 @@ async function fetchCsv(source) {
 }
 
 /**
- * Ejecuta el scraping de una fuente específica con reintentos.
- * @param {object} browser - Instancia del navegador.
- * @param {object} source - Configuración de la fuente.
- * @param {string} source.type - Tipo de fuente ('api', 'csv_url', 'html').
- * @returns {Promise<Array|object>} Los datos extraídos o un objeto de error.
+ * Ejecuta el scraping de una fuente específica con página pre-asignada.
  */
-async function scrapeSource(browser, source) {
+async function scrapeSourceWithPage(browser, page, source) {
   const maxRetries = 2;
   let lastError = null;
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    let context = null;
     try {
       switch (source.type) {
         case 'api':
@@ -614,17 +937,12 @@ async function scrapeSource(browser, source) {
           return await fetchCsv(source);
 
         case 'html': {
-          context = await browser.newContext({
-            userAgent:
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-          });
-
           if (source.category === 'Lineups_Status') {
             source.waitTime = 15000;
           }
 
-          const result = await scrapeWithPlaywright(context, source);
-          await context.close();
+          // Usar página directamente sin crear nuevo contexto
+          const result = await scrapeWithPlaywrightWithPage(page, source);
           return result;
         }
 
@@ -636,14 +954,6 @@ async function scrapeSource(browser, source) {
       console.log(
         `[${source.sport}] ${source.category} - Intento ${attempt} falló: ${error.message}`
       );
-
-      if (context) {
-        try {
-          await context.close();
-        } catch {
-          // Ignore close errors
-        }
-      }
 
       await new Promise((r) => setTimeout(r, 1000 * attempt));
     }
@@ -677,19 +987,90 @@ async function main() {
       },
     };
 
-    for (const source of sportsSources) {
-      spinner.start(`📡 ${source.sport} - ${source.category}...`);
+    // Filtrar solo fuentes activas
+    const activeSources = sportsSources.filter((s) => s.active !== false);
+    console.log(
+      `\n📋 Fuentes activas: ${activeSources.length} de ${sportsSources.length}`
+    );
 
-      let browser = null;
+    // Configuración de paralelismo
+    const CONCURRENCY = 3;
+
+    // Crear navegador una sola vez
+    console.log('🚀 Iniciando navegador...');
+    const browser = await chromium.launch({
+      headless: false,
+      executablePath: '/usr/bin/brave',
+      slowMo: 500,
+      args: [
+        '--disable-dev-shm-usage',
+        '--no-sandbox',
+        '--disable-popup-blocking',
+        '--disable-infobars',
+        '--no-default-browser-check',
+        '--no-first-run',
+      ],
+    });
+
+    // Crear UN SOLO contexto - todas las páginas serán pestañas dentro de este contexto
+    const context = await browser.newContext();
+
+    // Pool de páginas (máx 3 paralelas)
+    const pagePool = {
+      pages: [],
+      max: 3,
+      inUse: new Set(),
+      context: context, // Guardamos el contexto para crear páginas
+    };
+
+    // Función para obtener página del pool - todas las páginas son pestañas del mismo contexto
+    async function getPageFromPool() {
+      // Reutilizar página si hay disponible
+      if (pagePool.pages.length > 0) {
+        const page = pagePool.pages.pop();
+        pagePool.inUse.add(page);
+        console.log(
+          `🔄 Reutilizando página. Páginas en uso: ${pagePool.inUse.size}`
+        );
+        return page;
+      }
+      // Crear nueva página (pestaña) dentro del mismo contexto si no llegamos al límite
+      if (pagePool.inUse.size < pagePool.max) {
+        const page = await pagePool.context.newPage();
+        pagePool.inUse.add(page);
+        console.log(
+          `🆕 Creando nueva pestaña. Total pestañas en uso: ${pagePool.inUse.size}`
+        );
+        return page;
+      }
+      // Esperar hasta que haya página disponible
+      console.log(
+        `⏳ Esperando página disponible. En uso: ${pagePool.inUse.size}, Máx: ${pagePool.max}`
+      );
+      await new Promise((r) => setTimeout(r, 1000));
+      return getPageFromPool();
+    }
+
+    // Función para devolver página al pool
+    function releasePageToPool(page) {
+      pagePool.inUse.delete(page);
+      pagePool.pages.push(page);
+      console.log(
+        `♻️ Página devuelta al pool. Páginas disponibles: ${pagePool.pages.length}, En uso: ${pagePool.inUse.size}`
+      );
+    }
+
+    // Función para procesar una fuente
+    async function processSource(source) {
+      const sourceSpinner = ora(
+        `📡 ${source.sport} - ${source.category}...`
+      ).start();
+
+      let page = null;
       try {
-        browser = await chromium.launch({
-          headless: false,
-          executablePath: '/usr/bin/brave',
-          slowMo: 500,
-          args: ['--disable-dev-shm-usage', '--no-sandbox'],
-        });
+        page = await getPageFromPool();
 
-        const result = await scrapeSource(browser, source);
+        const result = await scrapeSourceWithPage(browser, page, source);
 
         if (result && result.error) {
           finalData.errors.push({
@@ -697,10 +1078,13 @@ async function main() {
             error: result.error,
           });
           finalData.summary.failed++;
+          sourceSpinner.fail(
+            `❌ ${source.sport} - ${source.category}: ${result.error}`
+          );
         } else if (Array.isArray(result) && result.length > 0) {
           finalData.sports[`${source.sport}_${source.category}`] = result;
           finalData.summary.success++;
-          spinner.succeed(
+          sourceSpinner.succeed(
             `✅ ${source.sport} - ${source.category}: ${result.length} datos`
           );
         } else {
@@ -709,15 +1093,9 @@ async function main() {
             error: 'No data extracted',
           });
           finalData.summary.failed++;
-          spinner.warn(`⚠️ ${source.sport} - ${source.category}: Sin datos`);
-        }
-
-        if (browser) {
-          try {
-            await browser.close();
-          } catch {
-            // Ignore close errors
-          }
+          sourceSpinner.warn(
+            `⚠️ ${source.sport} - ${source.category}: Sin datos`
+          );
         }
       } catch (error) {
         finalData.errors.push({
@@ -725,26 +1103,63 @@ async function main() {
           error: error.message,
         });
         finalData.summary.failed++;
-        spinner.fail(
+        sourceSpinner.fail(
           `❌ ${source.sport} - ${source.category}: ${error.message}`
         );
-
-        if (browser) {
+      } finally {
+        if (page) {
+          // Limpiar página para reuse
           try {
-            await browser.close();
+            await page.evaluate(() => {
+              document.body.innerHTML = '';
+            });
           } catch {
-            // Ignore close errors
+            // Ignorar errores al limpiar página
           }
+          releasePageToPool(page);
         }
       }
-
-      await new Promise((r) => setTimeout(r, 3000));
     }
 
-    const filename = `stats_${finalData.timestamp
-      .replace(/[:.]/g, '-')
-      .replace('T', '_')
-      .replace(/[-]\d{2}:\d{2}$/, '')}.json`;
+    // Procesar fuentes en paralelo (máx 3 a la vez)
+    for (let i = 0; i < activeSources.length; i += CONCURRENCY) {
+      const batch = activeSources.slice(i, i + CONCURRENCY);
+      console.log(
+        `\n🔄 Procesando batch ${Math.floor(i / CONCURRENCY) + 1}: ${batch.map((s) => s.category).join(', ')}`
+      );
+      console.log(
+        `📊 Estado del navegador: Páginas disponibles: ${pagePool.pages.length}, En uso: ${pagePool.inUse.size}`
+      );
+
+      // Mostrar páginas activas del contexto
+      const contextPages = context.pages();
+      console.log(
+        `🖥️ Pestañas activas en el navegador: ${contextPages.length}`
+      );
+
+      await Promise.all(
+        batch.map((source, idx) => processSource(source, i + idx))
+      );
+    }
+
+    // Cerrar contexto y navegador al final
+    console.log('🔚 Cerrando navegador...');
+    try {
+      await context.close();
+      await browser.close();
+    } catch {
+      // Ignorar errores al cerrar
+    }
+
+    // Formato legible: stats_2026-03-23_16-25 (fecha_hora)
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = String(now.getMonth() + 1).padStart(2, '0');
+    const day = String(now.getDate()).padStart(2, '0');
+    const hours = String(now.getHours()).padStart(2, '0');
+    const minutes = String(now.getMinutes()).padStart(2, '0');
+    const filename = `stats_${year}-${month}-${day}_${hours}-${minutes}.json`;
+
     await fs.writeFile(filename, JSON.stringify(finalData, null, 2));
 
     spinner.succeed(`

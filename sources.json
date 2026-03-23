@@ -1,6 +1,7 @@
 [
   {
     "sport": "NHL",
+    "active": true,
     "category": "Team_Stats_5v5",
     "url": "https://www.naturalstattrick.com/teamtable.php",
     "tableSelector": "#teams",
@@ -8,6 +9,7 @@
   },
   {
     "sport": "NHL",
+    "active": true,
     "category": "Goalie_Analytics",
     "url": "https://moneypuck.com/goalies.htm",
     "tableSelector": "#goaliesTable",
@@ -15,20 +17,15 @@
   },
   {
     "sport": "NHL",
+    "active": true,
     "category": "Lineups_Status",
-    "url": "https://www.dailyfaceoff.com/starting-goalies",
-    "tableSelector": "table",
-    "type": "html"
+    "url": "https://www.dailyfaceoff.com/_next/data/3B9jidtQ84gizego0IRia/starting-goalies.json",
+    "type": "api",
+    "dataPath": "pageProps.data"
   },
   {
     "sport": "NHL",
-    "category": "Team_Stats_2026",
-    "url": "https://www.hockey-reference.com/leagues/NHL_2026.html",
-    "tableSelector": "#stats",
-    "type": "html"
-  },
-  {
-    "sport": "NHL",
+    "active": true,
     "category": "nhl-lineups",
     "url": "https://www.rotowire.com/hockey/nhl-lineups.php",
     "tableSelector": "#stats",
@@ -36,6 +33,7 @@
   },
   {
     "sport": "NHL",
+    "active": true,
     "category": "public-betting",
     "url": "https://www.actionnetwork.com/nhl/public-betting",
     "tableSelector": "table",
