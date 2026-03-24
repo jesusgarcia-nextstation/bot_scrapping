@@ -149,3 +149,5 @@ test-results/
 playwright-report/
 playwright/.cache/
 .kilocode/mcp.json
+data/
+pronosticos/

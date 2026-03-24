@@ -167,31 +167,6 @@ async function scrapeWithPlaywrightWithPage(page, source) {
           await selectEl.selectOption('combined');
           console.log('[public-betting] Seleccionado All Markets (combined)');
           await new Promise((r) => setTimeout(r, 3000));
-
-          // DEBUG: guardar HTML
-          const html = await page.content();
-          await fs.writeFile('public-betting-debug.html', html);
-          console.log('[public-betting] HTML guardado para debug');
-
-          // DEBUG: ver estructura de tablas
-          const debugInfo = await page.evaluate(() => {
-            const tables = document.querySelectorAll('table');
-            const result = [];
-            for (let i = 0; i < tables.length; i++) {
-              const t = tables[i];
-              result.push({
-                index: i,
-                rows: t.querySelectorAll('tr').length,
-                class: t.className,
-                text: t.textContent.substring(0, 300),
-              });
-            }
-            return result;
-          });
-          console.log(
-            '[public-betting] Debug tables:',
-            JSON.stringify(debugInfo, null, 2)
-          );
         }
       } catch (e) {
         console.log(
@@ -1374,23 +1349,54 @@ async function main() {
       // Ignorar errores al cerrar
     }
 
-    // Formato legible: stats_2026-03-23_16-25 (fecha_hora)
+    // Fecha para el nombre del directorio
     const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, '0');
-    const day = String(now.getDate()).padStart(2, '0');
-    const hours = String(now.getHours()).padStart(2, '0');
-    const minutes = String(now.getMinutes()).padStart(2, '0');
-    const filename = `stats_${year}-${month}-${day}_${hours}-${minutes}.json`;
+    const timeString = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
+    const outputDir = `data/${timeString}`;
 
-    await fs.writeFile(filename, JSON.stringify(finalData, null, 2));
+    // Limpiar todo el directorio data/
+    const dataDir = 'data';
+    try {
+      await fs.rm(dataDir, { recursive: true, force: true });
+      console.log('🗑️ Limpiado directorio data/');
+    } catch {
+      // Ignorar errores
+    }
+
+    // Crear directorio
+    await fs.mkdir(outputDir, { recursive: true });
+    console.log(`📁 Directorio creado: ${outputDir}`);
+
+    // Guardar cada fuente en un archivo JSON separado
+    for (const [key, data] of Object.entries(finalData.sports)) {
+      const safeKey = key.replace(/[^a-zA-Z0-9-_]/g, '_');
+      const sourceFile = `${outputDir}/${safeKey}.json`;
+      await fs.writeFile(sourceFile, JSON.stringify(data, null, 2));
+      console.log(`💾 Guardado: ${sourceFile} (${data.length} items)`);
+    }
+
+    // Guardar resumen
+    const summaryFile = `${outputDir}/summary.json`;
+    await fs.writeFile(
+      summaryFile,
+      JSON.stringify(
+        {
+          timestamp: finalData.timestamp,
+          summary: finalData.summary,
+          sources: Object.keys(finalData.sports),
+          errors: finalData.errors,
+        },
+        null,
+        2
+      )
+    );
 
     spinner.succeed(`
 🎉 Extracción completada
     ✅ Exitosos: ${finalData.summary.success}
     ❌ Fallidos: ${finalData.summary.failed}
-    📁 Guardado en: ${filename}
-        `);
+    📁 Guardado en: ${outputDir}/
+    `);
   } catch (err) {
     spinner.fail(`❌ Error crítico: ${err.message}`);
     console.error(err);
