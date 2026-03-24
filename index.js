@@ -139,6 +139,67 @@ async function scrapeWithPlaywrightWithPage(page, source) {
     console.log(
       `[${source.sport}] ${source.category} - Encontradas ${tableCount} tablas`
     );
+
+    // Manejo especial para public-betting - seleccionar "All Markets" antes del evaluate
+    if (source.category === 'public-betting') {
+      // Aceptar cookies si aparece el banner de OneTrust
+      try {
+        const acceptBtn = page
+          .locator(
+            '#onetrust-accept-btn-handler, #onetrust-consent-sdk button:has-text("Accept"), .onetrust-accept-btn-handler'
+          )
+          .first();
+        if (await acceptBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
+          await acceptBtn.click();
+          console.log('[public-betting] Cookies aceptadas');
+          await new Promise((r) => setTimeout(r, 2000));
+        }
+      } catch {
+        console.log('[public-betting] No hay banner de cookies');
+      }
+
+      // Buscar y hacer click en el dropdown "All Markets"
+      try {
+        const selectEl = page
+          .locator('[data-testid="odds-tools-sub-nav__odds-type"] select')
+          .first();
+        if ((await selectEl.count()) > 0) {
+          await selectEl.selectOption('combined');
+          console.log('[public-betting] Seleccionado All Markets (combined)');
+          await new Promise((r) => setTimeout(r, 3000));
+
+          // DEBUG: guardar HTML
+          const html = await page.content();
+          await fs.writeFile('public-betting-debug.html', html);
+          console.log('[public-betting] HTML guardado para debug');
+
+          // DEBUG: ver estructura de tablas
+          const debugInfo = await page.evaluate(() => {
+            const tables = document.querySelectorAll('table');
+            const result = [];
+            for (let i = 0; i < tables.length; i++) {
+              const t = tables[i];
+              result.push({
+                index: i,
+                rows: t.querySelectorAll('tr').length,
+                class: t.className,
+                text: t.textContent.substring(0, 300),
+              });
+            }
+            return result;
+          });
+          console.log(
+            '[public-betting] Debug tables:',
+            JSON.stringify(debugInfo, null, 2)
+          );
+        }
+      } catch (e) {
+        console.log(
+          `[public-betting] Error al seleccionar dropdown: ${e.message}`
+        );
+      }
+    }
+
     const results = await page.evaluate((src) => {
       if (src.category === 'nhl-lineups') {
         const lineupBoxes = document.querySelectorAll('.lineup__box');
@@ -421,110 +482,275 @@ async function scrapeWithPlaywrightWithPage(page, source) {
 
       if (src.category === 'public-betting') {
         console.log('[public-betting] Iniciando extraccion...');
-        const tables = document.querySelectorAll('table');
-        console.log(`[public-betting] Found ${tables.length} tables`);
 
-        if (tables.length === 0) {
-          return {
-            debug: 'No tables found for public-betting',
-            error: 'No tables found',
-            headers: [],
-            data: [],
-          };
+        // Buscar la tabla de betting
+        console.log('[public-betting] Buscando tabla de betting...');
+        const tables = document.querySelectorAll('table');
+        console.log(`[public-betting] Encontradas ${tables.length} tablas`);
+
+        // Usar la primera tabla que tenga datos de betting
+        let bettingTable = null;
+        for (const table of tables) {
+          const text = table.textContent || '';
+          if (text.includes('Open') && text.includes('Best Odds')) {
+            bettingTable = table;
+            console.log('[public-betting] Found betting table');
+            break;
+          }
         }
 
-        const bettingTable = tables[0];
-        const rows = Array.from(bettingTable.querySelectorAll('tbody tr, tr'));
-        console.log(`[public-betting] Processing ${rows.length} rows`);
+        // Si no se encontró, usar cualquier tabla con filas
+        if (!bettingTable && tables.length > 0) {
+          bettingTable = tables[0];
+          console.log('[public-betting] Using first table');
+        }
 
-        const data = [];
+        const gamesData = [];
+        const processingLog = [];
 
-        for (let i = 0; i < rows.length; i++) {
-          const row = rows[i];
-          const cells = Array.from(row.querySelectorAll('td, th'));
+        if (bettingTable) {
+          console.log('[public-betting] Processing betting table...');
 
-          if (cells.length < 2) continue;
+          const rows = bettingTable.querySelectorAll('tr');
+          console.log(`[public-betting] Found ${rows.length} rows`);
 
-          const scheduled = cells[0]?.textContent?.trim() || '';
-          const open = cells[1]?.textContent?.trim() || '';
-          const bestOdds = cells[2]?.textContent?.trim() || '';
-          const betsPercent = cells[3]?.textContent?.trim() || '';
-          const moneyPercent = cells[4]?.textContent?.trim() || '';
-          const diff = cells[5]?.textContent?.trim() || '';
-          const totalBets = cells[6]?.textContent?.trim() || '';
+          // DEBUG: ver contenido de cada fila
+          for (let i = 0; i < rows.length; i++) {
+            const rowText = rows[i].textContent.substring(0, 200);
+            console.log(`[public-betting] Row ${i}: ${rowText}`);
+          }
 
-          // La primera celda contiene: "7:30 PM SenatorsOTT41RangersNYR42"
-          // Extraer tiempo, equipos y scores
-          const timeMatch = scheduled.match(/^(\d{1,2}:\d{2}\s*(?:AM|PM)?)/i);
-          const gameTime = timeMatch ? timeMatch[1].trim() : '';
+          let currentGame = null;
 
-          // Buscar equipos (formato: "SenatorsOTT" y "RangersNYR")
-          const teamMatches = scheduled.match(/([A-Z][a-z]+)([A-Z]{2,3})/g);
-          let awayTeam = '',
-            homeTeam = '',
-            awayScore = '',
-            homeScore = '';
+          // Skip header row (index 0)
+          for (let i = 1; i < rows.length; i++) {
+            const row = rows[i];
+            // Buscar tanto td como th
+            const cells = row.querySelectorAll('td, th');
 
-          if (teamMatches && teamMatches.length >= 2) {
-            const awayMatch = teamMatches[0].match(
-              /([A-Z][a-z]+)([A-Z]{2,3})(\d+)?/
-            );
-            if (awayMatch) {
-              awayTeam = awayMatch[2] || '';
-              awayScore = awayMatch[3] || '';
+            if (cells.length < 2) continue;
+
+            // Primera celda tiene la info del juego (hora + equipos)
+            const firstCellText = (cells[0]?.textContent || '').trim();
+            const secondCellText = (cells[1]?.textContent || '').trim();
+            const thirdCellText = (cells[2]?.textContent || '').trim();
+            const fourthCellText = (cells[3]?.textContent || '').trim();
+
+            // Verificar si es una nueva fila de juego (tiene hora y equipos en primera celda)
+            const hasGameInfo =
+              firstCellText.length > 5 &&
+              (firstCellText.includes('PM') || firstCellText.includes('AM'));
+
+            processingLog.push({
+              row: i,
+              firstCellText: firstCellText.substring(0, 50),
+              firstCellLength: firstCellText.length,
+              hasPM: firstCellText.includes('PM'),
+              hasAM: firstCellText.includes('AM'),
+              hasGameInfo: hasGameInfo,
+            });
+
+            if (hasGameInfo) {
+              // Guardar juego anterior si existe
+              if (currentGame && currentGame['Away Team']) {
+                gamesData.push(currentGame);
+              }
+
+              // Extraer info del nuevo juego
+              // Formato: "7:30 PM SenatorsOTT41RangersNYR42"
+              const timeMatch = firstCellText.match(
+                /(\d{1,2}:\d{2}\s*(?:PM|AM))/i
+              );
+              const gameTime = timeMatch ? timeMatch[1] : '';
+
+              // Buscar equipos (formato: SenatorsOTT o RangersNYR)
+              // Las siglas son los últimos 3 caracteres
+              const teamMatches =
+                firstCellText.match(/([A-Za-z]+[A-Z]{2,3})/g) || [];
+
+              // Obtener nombres completos (sin números)
+              let awayFull = teamMatches[0]?.replace(/\d+/g, '') || '';
+              let homeFull = teamMatches[1]?.replace(/\d+/g, '') || '';
+              // Las siglas son los últimos 3 caracteres
+              const awayAbbr = awayFull.slice(-3); // OTT
+              const homeAbbr = homeFull.slice(-3); // NYR
+              // Eliminar las siglas del nombre completo
+              awayFull = awayFull.replace(awayAbbr, '');
+              homeFull = homeFull.replace(homeAbbr, '');
+
+              currentGame = {
+                'Game Time': gameTime,
+                'Away Team': awayAbbr,
+                'Home Team': homeAbbr,
+                'Away Team Full': awayFull,
+                'Home Team Full': homeFull,
+              };
+              processingLog.push({
+                action: 'created_game',
+                awayAbbr,
+                homeAbbr,
+                gameTime,
+                awayFull,
+                homeFull,
+              });
             }
-            const homeMatch = teamMatches[1].match(
-              /([A-Z][a-z]+)([A-Z]{2,3})(\d+)?/
-            );
-            if (homeMatch) {
-              homeTeam = homeMatch[2] || '';
-              homeScore = homeMatch[3] || '';
+
+            // Procesar la fila de datos si tenemos un juego actual
+            if (currentGame && secondCellText) {
+              // Determinar tipo de apuesta por el contenido de la segunda celda
+              // Spread: "-1.5+1.5" (contiene .5)
+              // Total: "o6.5u6.5" (contiene 'o' y 'u')
+              // Moneyline: "-156+130" (tiene signo pero NO .5)
+
+              let betType = 'unknown';
+              if (
+                secondCellText.includes('o') &&
+                secondCellText.includes('u')
+              ) {
+                betType = 'total';
+              } else if (secondCellText.includes('.5')) {
+                // Si tiene .5 es spread
+                betType = 'spread';
+              } else if (secondCellText.match(/[+-]\d{2,}/)) {
+                // Si tiene signo y al menos 2 dígitos sin punto decimal -> moneyline
+                betType = 'moneyline';
+              }
+
+              processingLog.push({
+                row: i,
+                betType,
+                secondCellText,
+              });
+
+              // Extraer valores de la segunda columna (Open)
+              let awayOpen = '',
+                homeOpen = '';
+              if (betType === 'total') {
+                // Formato: "o6.5u6.5" -> Over: 6.5, Under: 6.5
+                const overMatch = secondCellText.match(/o(\d+\.?\d*)/);
+                const underMatch = secondCellText.match(/u(\d+\.?\d*)/);
+                awayOpen = overMatch ? overMatch[1] : ''; // Over
+                homeOpen = underMatch ? underMatch[1] : ''; // Under
+              } else if (betType === 'spread') {
+                // Formato: "-1.5+1.5" -> Away: -1.5, Home: +1.5
+                // Mejor regex que captura números con signo y decimal
+                const parts = secondCellText.match(/([+-]\d+\.?\d*)/g) || [];
+                awayOpen = parts[0] || '';
+                homeOpen = parts[1] || '';
+              } else if (betType === 'moneyline') {
+                // Formato: "-156+130" -> Away: -156, Home: +130
+                const parts = secondCellText.match(/([+-]\d+)/g) || [];
+                awayOpen = parts[0] || '';
+                homeOpen = parts[1] || '';
+              }
+
+              // Extraer valores de la tercera columna (Best Odds/Current)
+              let awayCurrent = '',
+                homeCurrent = '';
+              if (thirdCellText) {
+                if (betType === 'total') {
+                  // Formato: "o5.5-122u6-110" -> Over odds: -122, Under odds: -110
+                  const overMatch = thirdCellText.match(/o\d+\.?\d*([+-]\d+)/);
+                  const underMatch = thirdCellText.match(/u\d+\.?\d*([+-]\d+)/);
+                  awayCurrent = overMatch ? overMatch[1] : ''; // Over odds
+                  homeCurrent = underMatch ? underMatch[1] : ''; // Under odds
+                } else if (betType === 'spread') {
+                  // thirdCellText tiene formato: "-1.5+133+1.5-144"
+                  //away odds = +133, home odds = -144
+                  // Los primeros 4 caracteres son los puntos del away (-1.5)
+                  // luego viene el away odds (+133), luego home points (+1.5), luego home odds (-144)
+                  // Necesitamos extraer solo los odds: buscar [signo][numero] que no tenga punto decimal
+                  const parts = thirdCellText.match(/([+-]\d{2,})/g) || [];
+                  awayCurrent = parts[0] || ''; // +133
+                  homeCurrent = parts[1] || ''; // -144
+                } else {
+                  // Moneyline: "-190+163"
+                  const parts = thirdCellText.match(/([+-]\d+)/g) || [];
+                  awayCurrent = parts[0] || '';
+                  homeCurrent = parts[1] || '';
+                }
+              }
+
+              // Extraer porcentajes de cuarta columna (% of Bets)
+              let awayBetsPercent = '',
+                homeBetsPercent = '';
+              if (fourthCellText) {
+                const percentMatch = fourthCellText.match(/(\d+)%/g);
+                if (percentMatch && percentMatch.length >= 2) {
+                  awayBetsPercent = percentMatch[0].replace('%', '');
+                  homeBetsPercent = percentMatch[1].replace('%', '');
+                }
+              }
+
+              // Agregar al juego actual según el tipo
+              if (betType === 'spread' && currentGame) {
+                currentGame['Spread'] = {
+                  'Away Points': awayOpen,
+                  'Away Odds': awayCurrent || awayOpen,
+                  'Home Points': homeOpen,
+                  'Home Odds': homeCurrent || homeOpen,
+                  'Bets % Away': awayBetsPercent,
+                  'Bets % Home': homeBetsPercent,
+                };
+              } else if (betType === 'total' && currentGame) {
+                currentGame['Total'] = {
+                  'Over Points': awayOpen,
+                  'Over Odds': awayCurrent || '',
+                  'Under Points': homeOpen,
+                  'Under Odds': homeCurrent || '',
+                  'Bets % Over': awayBetsPercent,
+                  'Bets % Under': homeBetsPercent,
+                };
+              } else if (betType === 'moneyline' && currentGame) {
+                currentGame['Moneyline'] = {
+                  'Away Open': awayOpen,
+                  'Away Current': awayCurrent || awayOpen,
+                  'Home Open': homeOpen,
+                  'Home Current': homeCurrent || homeOpen,
+                  'Bets % Away': awayBetsPercent,
+                  'Bets % Home': homeBetsPercent,
+                };
+              }
             }
+          }
+
+          // Guardar el último juego
+          if (currentGame && currentGame['Away Team']) {
+            gamesData.push(currentGame);
           }
 
           console.log(
-            `[public-betting] Row ${i}: time="${gameTime}" away=${awayTeam} home=${homeTeam}`
+            `[public-betting] Extracted ${gamesData.length} games with betting lines`
           );
+        }
 
-          // Limpiar porcentajes
-          const cleanBets = betsPercent
-            .replace(/Right Arrow/gi, '')
-            .replace(/css-.*?\{[^}]*\}/g, '')
-            .replace(/<[^>]*>/g, '')
-            .trim();
-          const betsPercents = cleanBets.match(/(\d+)%/g);
-          const betsAway = betsPercents?.[0]?.replace('%', '') || '';
-          const betsHome = betsPercents?.[1]?.replace('%', '') || '';
-
-          const cleanMoney = moneyPercent
-            .replace(/Right Arrow/gi, '')
-            .replace(/css-.*?\{[^}]*\}/g, '')
-            .replace(/<[^>]*>/g, '')
-            .trim();
-          const moneyPercents = cleanMoney.match(/(\d+)%/g);
-          const moneyAway = moneyPercents?.[0]?.replace('%', '') || '';
-          const moneyHome = moneyPercents?.[1]?.replace('%', '') || '';
-
-          const dataEntry = {
-            'Game Time': gameTime,
-            'Away Team': awayTeam,
-            'Home Team': homeTeam,
-            'Away Score': awayScore,
-            'Home Score': homeScore,
-            'Open Line': open,
-            'Best Odds': bestOdds,
-            'Bets % Away': betsAway,
-            'Bets % Home': betsHome,
-            'Money % Away': moneyAway,
-            'Money % Home': moneyHome,
-            Difference: diff,
-            'Total Bets': totalBets.replace(/,/g, ''),
-          };
-
-          if (awayTeam && homeTeam) {
-            data.push(dataEntry);
-            console.log(`[public-betting] Added: ${awayTeam} vs ${homeTeam}`);
+        if (gamesData.length === 0) {
+          // Return debug info to help diagnose - also include row data
+          const rowDebug = [];
+          const allRows = bettingTable.querySelectorAll('tr');
+          for (let i = 0; i < allRows.length; i++) {
+            const cells = allRows[i].querySelectorAll('td, th');
+            const cellTexts = [];
+            for (let j = 0; j < cells.length; j++) {
+              cellTexts.push(cells[j].textContent.substring(0, 50));
+            }
+            rowDebug.push({ row: i, cells: cellTexts.length, text: cellTexts });
           }
+          return {
+            debug: 'No betting data found',
+            debugInfo: {
+              tablesFound: tables.length,
+              bettingTableFound: !!bettingTable,
+              rowsFound: bettingTable
+                ? bettingTable.querySelectorAll('tr').length
+                : 0,
+              rowDebug: rowDebug,
+              processingLog: processingLog,
+              error: 'gamesData is empty after processing',
+            },
+            headers: ['Game Time', 'Away Team', 'Home Team'],
+            data: [],
+          };
         }
 
         return {
@@ -532,19 +758,14 @@ async function scrapeWithPlaywrightWithPage(page, source) {
             'Game Time',
             'Away Team',
             'Home Team',
-            'Away Score',
-            'Home Score',
-            'Open Line',
-            'Best Odds',
-            'Bets % Away',
-            'Bets % Home',
-            'Money % Away',
-            'Money % Home',
-            'Difference',
-            'Total Bets',
+            'Away Team Full',
+            'Home Team Full',
+            'Moneyline',
+            'Spread',
+            'Total',
           ],
-          data: data.slice(0, 50),
-          debug: `Extraccion completada: ${data.length} partidos`,
+          data: gamesData.slice(0, 50),
+          debug: `Extraccion completada: ${gamesData.length} juegos con líneas de apuestas`,
         };
       }
 
@@ -640,6 +861,11 @@ async function scrapeWithPlaywrightWithPage(page, source) {
     if (results.debug) {
       console.log(
         `[${source.sport}] ${source.category} DEBUG: ${results.debug}`
+      );
+    }
+    if (results.debugInfo) {
+      console.log(
+        `[${source.sport}] ${source.category} DEBUG INFO: ${JSON.stringify(results.debugInfo)}`
       );
     } else {
       console.log(
@@ -992,6 +1218,7 @@ async function main() {
     console.log(
       `\n📋 Fuentes activas: ${activeSources.length} de ${sportsSources.length}`
     );
+    spinner.stop(); // Detener spinner durante el procesamiento paralelo
 
     // Configuración de paralelismo
     const CONCURRENCY = 3;
@@ -1062,9 +1289,7 @@ async function main() {
 
     // Función para procesar una fuente
     async function processSource(source) {
-      const sourceSpinner = ora(
-        `📡 ${source.sport} - ${source.category}...`
-      ).start();
+      console.log(`📡 Procesando: ${source.sport} - ${source.category}...`);
 
       let page = null;
       try {
@@ -1078,13 +1303,13 @@ async function main() {
             error: result.error,
           });
           finalData.summary.failed++;
-          sourceSpinner.fail(
+          console.log(
             `❌ ${source.sport} - ${source.category}: ${result.error}`
           );
         } else if (Array.isArray(result) && result.length > 0) {
           finalData.sports[`${source.sport}_${source.category}`] = result;
           finalData.summary.success++;
-          sourceSpinner.succeed(
+          console.log(
             `✅ ${source.sport} - ${source.category}: ${result.length} datos`
           );
         } else {
@@ -1093,9 +1318,7 @@ async function main() {
             error: 'No data extracted',
           });
           finalData.summary.failed++;
-          sourceSpinner.warn(
-            `⚠️ ${source.sport} - ${source.category}: Sin datos`
-          );
+          console.log(`⚠️ ${source.sport} - ${source.category}: Sin datos`);
         }
       } catch (error) {
         finalData.errors.push({
@@ -1103,7 +1326,7 @@ async function main() {
           error: error.message,
         });
         finalData.summary.failed++;
-        sourceSpinner.fail(
+        console.log(
           `❌ ${source.sport} - ${source.category}: ${error.message}`
         );
       } finally {
@@ -1174,5 +1397,8 @@ async function main() {
   }
 }
 
-// Ejecutar
-main();
+// Ejecutar solo cuando se llama directamente (no durante tests)
+// Usamos import.meta.url para detectar si es ejecución directa en ESM
+if (process.env.NODE_ENV !== 'test') {
+  main();
+}
