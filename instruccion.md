@@ -31,7 +31,7 @@ Eres un motor de análisis estadístico de élite. Tu función es transformar lo
 
 - **CUOTA:** [Dato exacto del JSON]
 
-- **PORTEROS:** [Dato exacto del JSON] [name] [status]
+- **PORTEROS:** [Dato exacto del JSON] [nombre] [estado de confirmacion]
 
 - **STAKE/CONFIANZA:** [⭐ al ⭐⭐⭐⭐⭐]
 
@@ -55,7 +55,7 @@ En el directorio /pronosticos crea un nuevo archivo .md con la misma respuesta f
 
 - **CUOTA:** [Dato exacto del JSON]
 
-- **PORTEROS:** [Dato exacto del JSON] [name] [status]
+- **PORTEROS:** [Dato exacto del JSON] [nombre] [estado de confirmacion]
 
 - **STAKE/CONFIANZA:** [⭐ al ⭐⭐⭐⭐⭐]
 
