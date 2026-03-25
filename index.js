@@ -1122,6 +1122,265 @@ async function fetchCsv(source) {
 }
 
 /**
+ * Obtiene datos haciendo click en un botón CSV y copiando al portapapeles.
+ * Para páginas como naturalstattrick.com que tienen botón "CSV (ALL)"
+ * @param {object} browser - Instancia del navegador.
+ * @param {object} page - Página de Playwright.
+ * @param {object} source - Configuración de la fuente.
+ * @returns {Promise<string>} El contenido CSV copiado.
+ * @throws {Error} Si falla el scraping.
+ */
+async function fetchCsvButton(browser, page, source) {
+  try {
+    console.log(
+      `[${source.sport}] ${source.category} - Navegando a ${source.url}`
+    );
+
+    await page.goto(source.url, {
+      waitUntil: 'domcontentloaded',
+      timeout: 60000,
+    });
+
+    // Esperar a que cargue la página completamente - esperar más tiempo porque hay muchos items
+    const waitTime = 20000;
+    await new Promise((r) => setTimeout(r, waitTime));
+    console.log(
+      `[${source.sport}] ${source.category} - Espera completada (${waitTime}ms)`
+    );
+
+    // Debug: verificar que la página cargó
+    const pageTitle = await page.title().catch(() => 'Unknown');
+    console.log(
+      `[${source.sport}] ${source.category} - Título de página: ${pageTitle}`
+    );
+
+    // Hacer scroll hacia abajo para cargar todo el contenido
+    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    console.log(`[${source.sport}] ${source.category} --scroll realizado`);
+
+    // Esperar un poco más después del scroll
+    await new Promise((r) => setTimeout(r, 5000));
+
+    // Buscar el botón CSV (ALL)
+    // El botón puede tener diferentes selectores, probamos varios
+    const csvButtonSelectors = [
+      'a:has-text("CSV (ALL)")',
+      'a:has-text("CSV")',
+      'button:has-text("CSV (ALL)")',
+      'button:has-text("CSV")',
+      '.csv-btn',
+      '[id*="csv"]',
+      'a[href*="csv"]',
+    ];
+
+    let csvButton = null;
+    for (const selector of csvButtonSelectors) {
+      try {
+        const button = page.locator(selector).first();
+        if (await button.isVisible({ timeout: 3000 }).catch(() => false)) {
+          csvButton = button;
+          const btnText = await button.textContent().catch(() => '');
+          console.log(
+            `[${source.sport}] ${source.category} - Botón CSV encontrado con selector: ${selector}, texto: "${btnText}"`
+          );
+          break;
+        }
+      } catch {
+        // Continuar con el siguiente selector
+      }
+    }
+
+    // Buscar por texto
+    if (!csvButton) {
+      console.log(
+        `[${source.sport}] ${source.category} - Buscando por texto "CSV" en la página...`
+      );
+      try {
+        // Primero buscar todos los elementos con texto que contenga CSV
+        const csvElementsInfo = await page.evaluate(() => {
+          const allElements = document.querySelectorAll('*');
+          const csvElements = [];
+
+          for (const el of allElements) {
+            const text = el.textContent?.trim() || '';
+            if (
+              text.toLowerCase().includes('csv') &&
+              text.trim().length > 0 &&
+              text.trim().length < 30
+            ) {
+              csvElements.push({
+                tag: el.tagName,
+                text: text.substring(0, 50),
+                className: el.className,
+                id: el.id,
+                href: el.href || null,
+                visible: el.offsetParent !== null, // está visible
+              });
+            }
+          }
+          return csvElements;
+        });
+
+        console.log(
+          `[${source.sport}] ${source.category} - Elementos CSV encontrados: ${JSON.stringify(csvElementsInfo)}`
+        );
+
+        // Buscar elementos que sean visibles y sean botones o enlaces
+        for (const el of csvElementsInfo) {
+          if (el.visible && (el.tag === 'A' || el.tag === 'BUTTON')) {
+            // Intentar encontrar este elemento con Playwright
+            try {
+              const locator = page
+                .locator(`${el.tag.toLowerCase()}:has-text("CSV")`)
+                .first();
+              if (
+                await locator.isVisible({ timeout: 2000 }).catch(() => false)
+              ) {
+                csvButton = locator;
+                console.log(
+                  `[${source.sport}] ${source.category} - Botón CSV encontrado: ${el.text}`
+                );
+                break;
+              }
+            } catch {
+              // Continuar
+            }
+          }
+        }
+      } catch (e) {
+        console.log(
+          `[${source.sport}] ${source.category} - Error buscando por texto: ${e.message}`
+        );
+      }
+    }
+
+    // Si no se encuentra botón, intentar ejecutar la función copyTable directamente
+    if (!csvButton) {
+      console.log(
+        `[${source.sport}] ${source.category} - Intentando ejecutar copyTable directamente...`
+      );
+
+      // Intentar ejecutar la función copyTable para obtener los datos CSV
+      const csvData = await page.evaluate(() => {
+        try {
+          // La tabla tiene id "teams" según el selector
+          const table = document.getElementById('teams');
+          if (!table) return null;
+
+          // Replicar la lógica de copyTable
+          let fullText = '';
+          const tr = table.getElementsByTagName('tr');
+          const delim = ',';
+
+          for (let i = 0; i < tr.length; i++) {
+            let lineText = '';
+            const row = tr[i];
+            if (row.getAttribute('display') !== 'none') {
+              const cells = row.querySelectorAll('td, th');
+              for (let j = 0; j < cells.length; j++) {
+                const td = cells[j];
+                if (td.offsetWidth > 0 || td.offsetWidth === 0) {
+                  // visible or not hidden
+                  let txtValue =
+                    td.getAttribute('data-sort') ||
+                    td.textContent ||
+                    td.innerText;
+                  txtValue = '"' + txtValue.replace(/"/g, '""') + '"';
+                  if (j > 0) {
+                    lineText += delim;
+                  }
+                  lineText += txtValue;
+                }
+              }
+              if (lineText !== '') {
+                lineText += '\n';
+                fullText += lineText;
+              }
+            }
+          }
+          return fullText;
+        } catch (e) {
+          console.error('Error extrayendo tabla:', e);
+          return null;
+        }
+      });
+
+      if (csvData && csvData.length > 0) {
+        console.log(
+          `[${source.sport}] ${source.category} - Datos extraídos directamente: ${csvData.length} caracteres`
+        );
+        return csvData;
+      }
+    }
+
+    if (!csvButton) {
+      throw new Error('Botón CSV (ALL) no encontrado');
+    }
+
+    // Otorgar permisos de clipboard al contexto
+    const context = page.context();
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    console.log(
+      `[${source.sport}] ${source.category} - Permisos de clipboard otorgados`
+    );
+
+    // Hacer click en el botón CSV
+    await csvButton.click();
+    console.log(`[${source.sport}] ${source.category} - Click en botón CSV`);
+
+    // Esperar más tiempo para que se copie al clipboard - aumentado a 5 segundos
+    await new Promise((r) => setTimeout(r, 5000));
+
+    // Verificar el contenido del clipboard
+    const clipboardDebug = await page.evaluate(async () => {
+      try {
+        const text = await window.navigator.clipboard.readText();
+        return {
+          success: true,
+          length: text.length,
+          preview: text.substring(0, 500),
+        };
+      } catch (e) {
+        return { success: false, error: e.message };
+      }
+    });
+    console.log(
+      `[${source.sport}] ${source.category} - Debug clipboard: ${JSON.stringify(clipboardDebug)}`
+    );
+
+    // Leer el contenido del clipboard
+    const csvContent = await page.evaluate(async () => {
+      try {
+        return await window.navigator.clipboard.readText();
+      } catch (e) {
+        console.error('Error leyendo clipboard:', e);
+        return null;
+      }
+    });
+
+    if (!csvContent || csvContent.length === 0) {
+      throw new Error('Clipboard vacío o no se pudo leer');
+    }
+
+    console.log(
+      `[${source.sport}] ${source.category} - CSV copiado: ${csvContent.length} caracteres`
+    );
+    console.log(
+      `[${source.sport}] ${source.category} - Preview CSV: ${csvContent.substring(0, 200)}`
+    );
+
+    // Devolver el contenido CSV como string (se guardará como archivo CSV)
+    return csvContent;
+  } catch (error) {
+    console.error(
+      `[${source.sport}] ${source.category} CSV Button error:`,
+      error.message
+    );
+    throw error;
+  }
+}
+
+/**
  * Ejecuta el scraping de una fuente específica con página pre-asignada.
  */
 async function scrapeSourceWithPage(browser, page, source) {
@@ -1136,6 +1395,9 @@ async function scrapeSourceWithPage(browser, page, source) {
 
         case 'csv_url':
           return await fetchCsv(source);
+
+        case 'csv_button':
+          return await fetchCsvButton(browser, page, source);
 
         case 'html': {
           if (source.category === 'Lineups_Status') {
@@ -1215,7 +1477,9 @@ async function main() {
     });
 
     // Crear UN SOLO contexto - todas las páginas serán pestañas dentro de este contexto
-    const context = await browser.newContext();
+    const context = await browser.newContext({
+      permissions: ['clipboard-read', 'clipboard-write'],
+    });
 
     // Pool de páginas (máx 3 paralelas)
     const pagePool = {
@@ -1286,6 +1550,17 @@ async function main() {
           finalData.summary.success++;
           console.log(
             `✅ ${source.sport} - ${source.category}: ${result.length} datos`
+          );
+        } else if (
+          source.type === 'csv_button' &&
+          typeof result === 'string' &&
+          result.length > 0
+        ) {
+          // Manejar el caso especial de csv_button que devuelve un string CSV
+          finalData.sports[`${source.sport}_${source.category}`] = result;
+          finalData.summary.success++;
+          console.log(
+            `✅ ${source.sport} - ${source.category}: ${result.length} caracteres CSV`
           );
         } else {
           finalData.errors.push({
@@ -1367,12 +1642,28 @@ async function main() {
     await fs.mkdir(outputDir, { recursive: true });
     console.log(`📁 Directorio creado: ${outputDir}`);
 
-    // Guardar cada fuente en un archivo JSON separado
+    // Guardar cada fuente en un archivo separado (JSON o CSV según el tipo)
     for (const [key, data] of Object.entries(finalData.sports)) {
       const safeKey = key.replace(/[^a-zA-Z0-9-_]/g, '_');
-      const sourceFile = `${outputDir}/${safeKey}.json`;
-      await fs.writeFile(sourceFile, JSON.stringify(data, null, 2));
-      console.log(`💾 Guardado: ${sourceFile} (${data.length} items)`);
+
+      // Buscar la configuración de la fuente para saber el tipo
+      const sourceConfig = sportsSources.find(
+        (s) => `${s.sport}_${s.category}` === key
+      );
+      const sourceType = sourceConfig?.type || 'html';
+
+      if (sourceType === 'csv_button') {
+        // Guardar como archivo CSV
+        const sourceFile = `${outputDir}/${safeKey}.csv`;
+        // El dato ya es el contenido CSV como string
+        await fs.writeFile(sourceFile, data);
+        console.log(`💾 Guardado: ${sourceFile} (CSV)`);
+      } else {
+        // Guardar como JSON
+        const sourceFile = `${outputDir}/${safeKey}.json`;
+        await fs.writeFile(sourceFile, JSON.stringify(data, null, 2));
+        console.log(`💾 Guardado: ${sourceFile} (${data.length} items)`);
+      }
     }
 
     // Guardar resumen

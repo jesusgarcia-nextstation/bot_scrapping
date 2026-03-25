@@ -10,6 +10,14 @@
   {
     "sport": "NHL",
     "active": true,
+    "category": "games",
+    "url": "https://www.naturalstattrick.com/games.php",
+    "tableSelector": "#games",
+    "type": "csv_button"
+  },
+  {
+    "sport": "NHL",
+    "active": true,
     "category": "Goalie_Analytics",
     "url": "https://moneypuck.com/goalies.htm",
     "tableSelector": "#goaliesTable",
