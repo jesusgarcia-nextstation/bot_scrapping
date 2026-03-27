@@ -2,31 +2,6 @@
 
 ---
 
-# 🧩 NHL_Lineups_Status
-
-## 📌 Partido
-
-- `matchTitle`: Nombre del enfrentamiento.
-- `gameDate`: Fecha y hora del partido.
-- `awayTeam`: Equipo visitante.
-- `homeTeam`: Equipo local.
-
-## 🧤 Porteros (`awayGoalie` / `homeGoalie`)
-
-- `goalieName`: Nombre del portero.
-- `status`: Estado (Confirmed, Likely, etc.).
-- `confirmDate`: Fecha de confirmación.
-- `ranking`: Rating analítico del portero.
-- `W-L-OTL`: Récord.
-- `GAA`: Promedio de goles permitidos.
-- `SV%`: Porcentaje de atajadas.
-- `SO`: Shutouts.
-- `confirmMessage`: Contexto de confirmación.
-- `source`: Fuente de información.
-- `sourceUrl`: URL de la fuente.
-
----
-
 # 📈 NHL_Team_Stats_5v5
 
 ## 🧾 Generales

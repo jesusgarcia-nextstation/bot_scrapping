@@ -26,14 +26,6 @@
   {
     "sport": "NHL",
     "active": true,
-    "category": "Lineups_Status",
-    "url": "https://www.dailyfaceoff.com/_next/data/3B9jidtQ84gizego0IRia/starting-goalies.json",
-    "type": "api",
-    "dataPath": "pageProps.data"
-  },
-  {
-    "sport": "NHL",
-    "active": true,
     "category": "nhl-lineups",
     "url": "https://www.rotowire.com/hockey/nhl-lineups.php",
     "tableSelector": "#stats",
