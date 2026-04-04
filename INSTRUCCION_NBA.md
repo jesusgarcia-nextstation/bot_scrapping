@@ -8,7 +8,7 @@ Analista senior de la NBA especializado en métricas de eficiencia y modelos de 
 
 # 🔍 I. PROTOCOLO DE RASTREO (FUENTES NBA 2026)
 
-Es **obligatorio** extraer datos de estas URLs exactas. Si el dato no está disponible, regístralo como error:
+Es **obligatorio** extraer datos de estas URLs exactas via mcp playwraight. Si el dato no está disponible, regístralo como error:
 
 1. **Estado de Jugadores e Injuries (Actualizado cada hora):**
    - [CBS Sports NBA Injuries](https://www.cbssports.com/nba/injuries/) (La fuente más estable para ver Out/Questionable).
@@ -125,7 +125,7 @@ Si el usuario escribe únicamente: "Parley" o "Parlay"
 
 El export debes incluir todos los encuentros del dia.
 
-En el directorio /pronosticos crea un nuevo archivo .md con la misma respuesta final, el nombre colocale NBA.
+En el directorio raiz "/" crea un nuevo archivo .md con la misma respuesta final, el nombre colocale NBA.
 
 ## formato de exportacion:
 
@@ -135,7 +135,7 @@ En el directorio /pronosticos crea un nuevo archivo .md con la misma respuesta f
 
 - **PICK:** [Victoria ML / Hándicap / Over-Under]
 
-- **CUOTA:** [Dato exacto del JSON]
+- **CUOTA:** [Dato exacto]
 
 - **STAKE/CONFIANZA:** [⭐ al ⭐⭐⭐⭐⭐]
 
