@@ -1,6 +1,6 @@
 # Bot de Scraping de Datos Deportivos
 
-Este proyecto es un bot automatizado para extraer datos estadísticos de la NHL (National Hockey League) y otras ligas deportivas desde múltiples fuentes web.
+Este proyecto es un bot automatizado para extraer datos estadísticos de la NHL (National Hockey League) y otras ligas deportivas desde múltiples fuentes web..
 
 ## Características
 
